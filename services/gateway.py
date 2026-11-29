@@ -11,12 +11,14 @@ import asyncio
 import logging
 import os
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
+from urllib.parse import urlparse
 
 # Configure logging
 logging.basicConfig(
@@ -42,6 +44,36 @@ CHUNKING_URL = os.getenv("CHUNKING_URL", "http://chunking:8001").rstrip("/")
 DEDUP_URL = os.getenv("DEDUP_URL", "http://deduplication:8001").rstrip("/")
 EMBEDDING_URL = os.getenv("EMBEDDING_URL", "http://embedding:8001").rstrip("/")
 MODEL_CACHE_URL = os.getenv("MODEL_CACHE_URL", "http://model-cache:8001").rstrip("/")
+
+# Map service names to their base ports for fallback routing.
+# In multi-container deployments every peer listens on 8001 inside its own
+# container. In single-container / local runs the peers occupy distinct
+# local ports; override per service with env vars, e.g. CHUNKING_PORT=8003.
+SERVICE_PORTS = {
+    "chunking": 8001,
+    "deduplication": 8001,
+    "embedding": 8001,
+    "model-cache": 8001,
+}
+for _name in SERVICE_PORTS:
+    _env_port = os.getenv(f"{_name.upper().replace('-', '_')}_PORT")
+    if _env_port and _env_port.isdigit():
+        SERVICE_PORTS[_name] = int(_env_port)
+
+
+def _fallback_url(url: str, service_name: str) -> Optional[str]:
+    """Compute the localhost fallback URL for a peer service, or None.
+
+    In single-container / local deployments compose DNS names do not
+    resolve, so peers are reached on 127.0.0.1 at their local port
+    (per-service port from SERVICE_PORTS). No fallback is needed when the
+    primary URL already points at localhost / 127.0.0.1.
+    """
+    parsed = urlparse(url)
+    if parsed.hostname in ("localhost", "127.0.0.1"):
+        return None
+    port = SERVICE_PORTS.get(service_name) or parsed.port or 8001
+    return f"http://127.0.0.1:{port}{parsed.path}"
 
 # Infrastructure endpoints (Qdrant URL with scheme; LM Studio as host:port)
 QDRANT_URL = os.getenv("QDRANT_URL", "http://qdrant:6333").rstrip("/")
@@ -70,22 +102,43 @@ class PeerError(Exception):
         self.status_code = status_code
 
 
-async def _http_post(url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    """POST JSON to a peer service and return the parsed response body."""
+async def _http_post(
+    url: str, payload: Dict[str, Any], service_name: Optional[str] = None
+) -> Dict[str, Any]:
+    """POST JSON to a peer service and return the parsed response body.
 
-    def _call():
-        response = requests.post(url, json=payload, timeout=REQUEST_TIMEOUT)
+    Implements hybrid routing: attempts the provided URL (compose service
+    name), and falls back to 127.0.0.1 for single-container / local
+    deployments where DNS names do not resolve.
+    """
+    def _call(target_url: str):
+        response = requests.post(target_url, json=payload, timeout=REQUEST_TIMEOUT)
         if response.status_code >= 400:
             raise PeerError(
-                f"{url} returned {response.status_code}: {response.text[:200]}",
+                f"{target_url} returned {response.status_code}: {response.text[:200]}",
                 status_code=response.status_code,
             )
         return response.json()
 
+    # 1. Try the original target URL (compose service name)
     try:
-        return await asyncio.to_thread(_call)
-    except requests.RequestException as exc:
+        return await asyncio.to_thread(_call, url)
+    except (requests.RequestException, PeerError) as exc:
+        # 2. A 4xx from the peer is a client error — mirror it, no fallback.
+        #    A connection failure (DNS / refused) triggers the fallback.
+        if isinstance(exc, PeerError) and exc.status_code is not None:
+            raise exc
+        fallback_url = _fallback_url(url, service_name) if service_name else None
+        if fallback_url is not None:
+            logger.info("Fallback: %s failed, trying %s", url, fallback_url)
+            try:
+                return await asyncio.to_thread(_call, fallback_url)
+            except (requests.RequestException, PeerError) as fallback_exc:
+                raise PeerError(
+                    f"Failed to reach {url} (and fallback {fallback_url} failed): {fallback_exc}"
+                ) from fallback_exc
         raise PeerError(f"Failed to reach {url}: {exc}")
+
 
 
 def _lm_studio_host_port() -> Tuple[str, int]:
@@ -201,6 +254,7 @@ async def process_document(request: ProcessRequest):
                 "content_type": request.content_type,
                 "force_type": request.force_type,
             },
+            service_name="chunking",
         )
     except PeerError as exc:
         if exc.status_code is not None and 400 <= exc.status_code < 500:
@@ -223,6 +277,7 @@ async def process_document(request: ProcessRequest):
                     "content": chunk["content"],
                     "fuzzy_threshold": request.fuzzy_threshold,
                 },
+                service_name="deduplication",
             )
             if dedup.get("is_duplicate"):
                 duplicates_found += 1
@@ -307,21 +362,51 @@ async def search_get(
 
 
 async def _probe_service(name: str, url: str) -> Dict[str, Any]:
-    """Probe a peer service's /health endpoint."""
+    """Probe a peer service's /health endpoint.
 
-    def _call():
-        response = requests.get(f"{url}/health", timeout=HEALTH_TIMEOUT)
+    Tries the configured URL (compose service name) first, then falls back
+    to 127.0.0.1 for single-container / local deployments. Returns the
+    probe latency in milliseconds for observability.
+    """
+    def _call(target_url: str):
+        response = requests.get(f"{target_url}/health", timeout=HEALTH_TIMEOUT)
         response.raise_for_status()
         try:
             return response.json()
         except ValueError:
             return {}
 
-    try:
-        detail = await asyncio.to_thread(_call)
-        return {"service": name, "status": "healthy", "url": url, "detail": detail}
-    except requests.RequestException as exc:
-        return {"service": name, "status": "unreachable", "url": url, "error": str(exc)}
+    last_error: Optional[str] = None
+    for target_url in (url, _fallback_url(url, name)):
+        if target_url is None:
+            continue
+        start = time.perf_counter()
+        try:
+            detail = await asyncio.to_thread(_call, target_url)
+        except (requests.RequestException, Exception) as exc:
+            last_error = str(exc)
+            if target_url == url:
+                continue  # primary failed — try the fallback below
+            return {
+                "service": name,
+                "status": "unreachable",
+                "url": url,
+                "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+                "error": last_error,
+            }
+        return {
+            "service": name,
+            "status": "healthy",
+            "url": target_url,
+            "latency_ms": round((time.perf_counter() - start) * 1000, 1),
+            "detail": detail,
+        }
+    return {
+        "service": name,
+        "status": "unreachable",
+        "url": url,
+        "error": last_error or "no reachable endpoint",
+    }
 
 
 async def _probe_infrastructure() -> Dict[str, Any]:
