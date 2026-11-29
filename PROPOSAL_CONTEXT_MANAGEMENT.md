@@ -1,0 +1,82 @@
+# Implementation Plan: Context-Aware Semantic Memory
+
+## Objective
+Transition the AI-Memory Pipeline from a stateless "Simple RAG" system to a stateful, context-aware retrieval system. This will improve the LLM's ability to handle multi-turn conversations, temporal relevance (recency), and high-precision information retrieval.
+
+---
+
+## Phase 1: Observability & Baseline (The "Foundation")
+*Goal: Quantify current performance to measure the impact of future changes.*
+
+### 1.1 Retrieval Quality Logging
+- [ ] **Task:** Modify `gateway.py` to log the "Semantic Distance" of retrieved chunks.
+- [ ] **Metric:** Track `score` vs `timestamp` in logs.
+- [ ] **Goal:** Identify if "relevant" results are actually "stale" (old) or if they are simply noise.
+
+### 1.2 Latency Profiling
+- [ ] **Task:** Implement timing decorators for the `LMStudioModelSwitcher`.
+- [ ] **Metric:** Measure time spent in `switch_to_embedding_model` vs `switch_to_coding_model`.
+-   **Goal:** Quantify the "Context Switching Tax" to optimize model lifecycle management.
+
+---
+
+## Phase 2: Temporal Contextualization (The "Quick Win")
+*Goal: Ensure recent information is prioritized during retrieval.*
+
+### 2.1 Metadata Enrichment
+- [ ] **Task:** Update the ingestion pipeline to include `created_at` (ISO8601) and `session_id` in the Qdrant payload.
+- [ ] **Task:** Update the `QdrantManager` wrapper to support filtering by time range or session.
+
+### 2.2 Recency-Weighted Retrieval
+- [ ] **Task:** Implement a "Decay Function" in `gateway.py`.
+-   - **Formula:** $FinalScore = SemanticScore \times e^{-\lambda(t_{now} - t_{doc})}$
+- [ ] **Goal:** Prevent ancient documents from overriding highly relevant recent conversations.
+
+---
+
+## Phase 3: Session-Based Summarization (The "Intelligence")
+*Goal: Provide the LLM with a persistent "Short-Term Memory".*
+
+### 3.1 Session State Management
+- [ ] **Task:** Introduce a `SessionManager` service (or logic in Gateway).
+- [ ] **Storage:** Use a lightweight KV store (Redis or a dedicated Qdrant collection) to hold active `session_history`.
+
+### 3.2 The "Rolling Summary" Engine
+- [ ] **Task:** Implement a background task that triggers when `session_history` exceeds $N$ tokens.
+- [ ] **Process:** 
+    1. Send history to the `coding-model`.
+    2. Prompt: *"Summarize the key facts and decisions from this conversation for future context."*
+    3. Store the summary as a "Virtual Chunk" in the session state.
+
+### 3.3 Context Injection
+- [ ] **Task:** Update `/api/v1/search` to fetch both the `Session Summary` and the `Qdrant Results`.
+- [ ] **Prompt Engineering:** Modify the system prompt to include:
+    > "Current Session Summary: {summary} \n\n Relevant Memories: {retrieved_chunks}"
+
+---
+
+## Phase 4: Advanced RAG & Re-ranking (The "Gold Standard")
+*Goal: Minimize noise and maximize precision.*
+
+### 4.1 Two-Stage Retrieval (Re-ranking)
+- [ ] **Task:** Implement a Re-ranker step in `gateway.py`.
+-   - **Step A (Candidate Generation):** Fast, cheap vector search (current method).
+-   - **Step B (Reranking):** Use the Coding Model to score the top 5 candidates against the user's specific query.
+- [ ] **Goal:** Drastically reduce "Hallucinations" caused by semantically similar but contextually irrelevant chunks.
+
+### 4.2 Semantic Chunking Optimization
+- [ ] **Task:** Experiment with `semantic_chunking` (splitting text at natural topic shifts) instead of fixed-length character counts.
+
+---
+
+## Resource Requirements & Risks
+
+| Resource | Impact | Mitigation |
+| :--- | :--- | :--- |
+| **VRAM** | High (requires keeping models loaded longer) | Implement "Graceful Unload" timers. |
+| **Latency** | Medium (Re-ranking adds $\approx$ 1-2s) | Make Re-ranking optional via a `high_precision=true` flag. |
+| **Complexity** | High (State management is difficult) | Start with Session ID in headers before moving to full DB state. |
+
+---
+*Prepared by: AI Agent (OpenCode)*  
+*Date: 2026-11-29*
