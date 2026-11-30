@@ -27,13 +27,13 @@ class LMStudioEmbedder:
         Args:
             host (str): LM Studio server hostname
             port (int): LM Studio server port
-            model_id (Optional[str]): Specific model ID to use for embeddings. If None, uses 'text-embedding-qwen3-embedding-8b'.
+            model_id (Optional[str]): Specific model ID to use for embeddings. If None, uses 'text-embedding-bge-m3'.
         """
         self.host = host
         self.port = port
         self.base_url = f"http://{host}:{port}"
-        # Default to Qwen3 embedding model if no model_id specified
-        self.model_id = model_id or "text-embedding-qwen3-embedding-8b"
+        # Default to BGE-M3 embedding model if no model_id specified (1024-dim)
+        self.model_id = model_id or "text-embedding-bge-m3"
         logger.info(f"Initialized LM Studio embedder at {self.base_url} with model {self.model_id}")
 
     def _get_model(self) -> Optional[str]:
