@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 # LM Studio endpoint used by upsert_documents() when embedding on the fly.
 # Mirrors services/gateway.py: scheme optional, default localhost:1234.
-LM_STUDIO_URL = os.getenv("LM_STUDIO_URL", "http://localhost:1234")
+LM_STUDIO_URL = os.getenv("LM_STUDIO_URL") or "http://localhost:1234"
 
 
 def _lm_studio_host_port():
