@@ -3,6 +3,7 @@
 # =============================================================================
 # Provides unified entry point for all pipeline services:
 #   POST /api/v1/process    chunking (/chunk) -> deduplication (/check) per chunk
+#                               -> Qdrant upsert of non-duplicate chunks
 #   GET|POST /api/v1/search LM Studio embedding + Qdrant similarity search
 #   GET  /api/v1/status     aggregated health of peer services and infrastructure
 # =============================================================================
@@ -12,6 +13,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -78,6 +80,10 @@ def _fallback_url(url: str, service_name: str) -> Optional[str]:
 # Infrastructure endpoints (Qdrant URL with scheme; LM Studio as host:port)
 QDRANT_URL = os.getenv("QDRANT_URL", "http://qdrant:6333").rstrip("/")
 LM_STUDIO_URL = os.getenv("LM_STUDIO_URL", "localhost:1234")
+
+# Collection that /api/v1/process upserts new chunks into. Overridable via env;
+# the request may also name a specific collection (must already exist).
+DEFAULT_INDEX_COLLECTION = os.getenv("GATEWAY_INDEX_COLLECTION", "ai_memory_documents")
 
 PEER_SERVICES: Dict[str, str] = {
     "chunking": CHUNKING_URL,
@@ -199,6 +205,9 @@ class ProcessRequest(BaseModel):
     content_type: Optional[str] = None
     force_type: bool = False
     fuzzy_threshold: Optional[float] = Field(None, ge=0.0, le=1.0)
+    collection: Optional[str] = Field(
+        None, description="Qdrant collection to index into (default: $GATEWAY_INDEX_COLLECTION)"
+    )
 
 
 class SearchRequest(BaseModel):
@@ -229,7 +238,7 @@ async def root():
         "status": "running",
         "endpoints": {
             "/health": "Health check",
-            "/api/v1/process": "Process documents (chunk + dedup)",
+            "/api/v1/process": "Process documents (chunk + dedup + index)",
             "/api/v1/search": "Search memories (embed + Qdrant lookup)",
             "/api/v1/status": "Service status"
         }
@@ -238,11 +247,12 @@ async def root():
 
 @app.post("/api/v1/process")
 async def process_document(request: ProcessRequest):
-    """Chunk a document, then check every chunk for duplicates.
+    """Chunk a document, check every chunk for duplicates, then index the new ones.
 
-    Pipeline: chunking (/chunk) -> deduplication (/check) per chunk.
-    Chunking is a hard dependency (no chunks, nothing to dedup); a
-    deduplication failure degrades gracefully and is reported per chunk.
+    Pipeline: chunking (/chunk) -> deduplication (/check) per chunk
+    -> Qdrant upsert of non-duplicate chunks. Chunking is a hard dependency
+    (no chunks, nothing to dedup); dedup and indexing are soft dependencies —
+    their failures degrade gracefully and are reported in the response.
     """
     # Step 1 — chunking (hard dependency)
     try:
@@ -285,10 +295,47 @@ async def process_document(request: ProcessRequest):
             dedup = {"status": "unavailable", "error": str(exc)}
         results.append({"chunk": chunk, "dedup": dedup})
 
+    # Step 3 — index non-duplicate chunks into Qdrant (soft dependency)
+    docs_to_index = []
+    for entry in results:
+        if isinstance(entry["dedup"], dict) and entry["dedup"].get("is_duplicate"):
+            continue
+        chunk = entry["chunk"]
+        doc_id = f"{base_id}#{chunk.get('chunk_index', 0)}"
+        docs_to_index.append(
+            {
+                # Deterministic UUID: idempotent re-upsert on reprocessing, and a
+                # valid Qdrant point ID (raw 'doc#0' strings are rejected).
+                "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, doc_id)),
+                "text": chunk["content"],
+                "metadata": {
+                    "source_filename": request.filename,
+                    "doc_id": doc_id,
+                    "chunk_index": chunk.get("chunk_index", 0),
+                    "processed_at": datetime.now(timezone.utc).isoformat(),
+                },
+            }
+        )
+
+    collection_name = request.collection or DEFAULT_INDEX_COLLECTION
+    index_status = "skipped"
+    if docs_to_index:
+        try:
+            target = await _resolve_collection(collection_name)
+            manager = get_qdrant_manager()
+            ok = await asyncio.to_thread(manager.upsert_documents, target, docs_to_index)
+            index_status = "ok" if ok else "failed"
+        except Exception as exc:  # indexing must never fail the request
+            logger.warning("Indexing failed for %s: %s", base_id, exc)
+            index_status = "failed"
+
     return {
         "chunks": results,
         "total_chunks": len(results),
         "duplicates_found": duplicates_found,
+        "indexed_chunks": len(docs_to_index) if index_status == "ok" else 0,
+        "collection": collection_name,
+        "index_status": index_status,
         "source_filename": request.filename,
     }
 
