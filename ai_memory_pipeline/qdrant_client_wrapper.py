@@ -9,8 +9,22 @@ from typing import List, Dict, Any, Optional, Union
 from qdrant_client import QdrantClient
 from qdrant_client.models import VectorParams, Filter, FieldCondition, MatchValue, PointStruct
 import logging
+import os
 
 logger = logging.getLogger(__name__)
+
+# LM Studio endpoint used by upsert_documents() when embedding on the fly.
+# Mirrors services/gateway.py: scheme optional, default localhost:1234.
+LM_STUDIO_URL = os.getenv("LM_STUDIO_URL", "http://localhost:1234")
+
+
+def _lm_studio_host_port():
+    """Parse LM_STUDIO_URL ('host:port', optional scheme) into (host, port)."""
+    value = LM_STUDIO_URL.split("//", 1)[-1].strip().rstrip("/")
+    host, _, port = value.partition(":")
+    if not port.isdigit():
+        raise ValueError(f"Invalid LM_STUDIO_URL format: {LM_STUDIO_URL!r} (expected 'host:port')")
+    return host or "localhost", int(port)
 
 class QdrantManager:
     """
@@ -169,9 +183,10 @@ class QdrantManager:
         try:
             # Import LM Studio embedder
             from ai_memory_pipeline.lm_studio_embeddings import LMStudioEmbedder
-            
-            # Initialize LM Studio embedder
-            embedder = LMStudioEmbedder(host="localhost", port=1234)
+
+            # Initialize LM Studio embedder (env-var driven, see module top)
+            host, port = _lm_studio_host_port()
+            embedder = LMStudioEmbedder(host=host, port=port)
             
             ids = []
             vectors = []
