@@ -52,6 +52,11 @@ class DocumentMetadata:
         self.source = source
         self.tags = tags or []
         self.custom_fields = custom_fields or {}
+        self.category = category or ''
+        self.subcategories = subcategories or []
+        self.entities = entities or {}
+        self.confidence = confidence if confidence is not None else 0.0
+        self.ai_reasoning = ai_reasoning or ''
 
     def _generate_id(self) -> str:
         """

@@ -17,6 +17,7 @@ qdrant_storage/
 .env
 *.env
 secrets/
+.signuptoken.json
 
 # OS
 Thumbs.db

@@ -26,6 +26,29 @@ def _lm_studio_host_port():
         raise ValueError(f"Invalid LM_STUDIO_URL format: {LM_STUDIO_URL!r} (expected 'host:port')")
     return host or "localhost", int(port)
 
+
+def _coerce_point_id(value):
+    """
+    Normalize a point id for Qdrant.
+
+    Qdrant point IDs must be a uint64 integer or a canonical UUID string
+    (ExtendedPointId). Numeric strings such as '351340049075395100' are
+    rejected with 400 "did not match any variant of untagged enum
+    PointInsertOperations", so convert them to int when they fit in u64.
+    Everything else (UUIDs, other strings) is passed through unchanged.
+    """
+    if isinstance(value, bool):
+        raise ValueError(f"Invalid point id: {value!r}")
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    if text.isdigit():
+        number = int(text)
+        if 0 <= number <= 2**64 - 1:
+            return number
+    return text
+
+
 class QdrantManager:
     """
     A class for managing interactions with the Qdrant vector database.
@@ -109,7 +132,7 @@ class QdrantManager:
         """
         try:
             point = PointStruct(
-                id=document_id,
+                id=_coerce_point_id(document_id),
                 vector=content_vector,
                 payload=metadata or {}
             )
@@ -206,14 +229,18 @@ class QdrantManager:
                     'content': text
                 })
             
-            # Use Batch model to properly format the data
-            from qdrant_client.http.models import Batch
-            batch = Batch(ids=ids, vectors=vectors, payloads=payloads)
-            
-            # Use the public upsert method with Batch object
+            # Build a list of PointStruct objects. (A Batch object serializes to a
+            # body that Qdrant rejects: "did not match any variant of untagged
+            # enum PointInsertOperations" — the server expects {"points": [...]}.)
+            points = [
+                PointStruct(id=_coerce_point_id(i), vector=v, payload=p)
+                for i, v, p in zip(ids, vectors, payloads)
+            ]
+
             self.client.upsert(
                 collection_name=collection_name,
-                points=batch
+                points=points,
+                wait=True
             )
             
             logger.info(f"Upserted {len(documents)} documents to collection '{collection_name}'")

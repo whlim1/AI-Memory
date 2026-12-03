@@ -247,6 +247,7 @@ class ContentProcessor:
             source=f"obsidian://{note.relative_path}",
             tags=note.tags,
             custom_fields=custom_fields,
+            category=str(note.frontmatter.get('category', '')),
         )
 
     # ------------------------------------------------------------------

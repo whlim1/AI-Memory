@@ -463,7 +463,7 @@ class ObsidianSyncEngine:
         try:
             result = self.ai_categorizer.categorize_note(
                 title=note.title,
-                content=note.content,
+                content=note.body,
                 existing_tags=note.tags,
             )
             if result and result.category:

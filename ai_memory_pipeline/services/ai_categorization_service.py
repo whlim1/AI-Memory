@@ -73,6 +73,17 @@ class EnrichedNoteAnalysis:
     processing_time_ms: float = 0.0
     cache_hit: bool = False
 
+
+@dataclass
+class NoteCategorization:
+    """Result returned by :meth:`AICategorizationService.categorize_note`."""
+    category: str
+    confidence: float
+    entities: Dict[str, List[str]] = field(default_factory=dict)
+    reasoning: str = ""
+    suggested_tags: List[str] = field(default_factory=list)
+
+
 # ---------------------------------------------------------------------------
 # Cache layer
 # ---------------------------------------------------------------------------
@@ -180,14 +191,23 @@ def analyze_note(
     and tag generation.
     
     Args:
-        body: The note content.
+        body: The note content (a string, or a NoteContent-like object).
         tags: Existing tags on the note (used for heuristic fallback).
         title: Note title (used for heuristic fallback).
         force_refresh: If True, bypass cache and force fresh inference.
-    
+
     Returns:
         EnrichedNoteAnalysis with category, entities, tags, and metadata.
     """
+    # Accept a NoteContent-like object passed as the single positional arg.
+    if body is not None and hasattr(body, "body") and hasattr(body, "title"):
+        note_title = getattr(body, "title", "") or ""
+        note_tags = list(getattr(body, "tags", None) or [])
+        body = getattr(body, "body", "") or ""
+        if not title:
+            title = note_title
+        if not tags:
+            tags = note_tags
     tags = tags or []
     start_time = time.time()
     
@@ -241,6 +261,53 @@ def analyze_note(
     )
     
     return result
+
+
+class AICategorizationService:
+    """Class-based facade over :func:`analyze_note`.
+
+    The Obsidian sync engine constructs one instance with the LM Studio
+    host/port parsed from ``LM_STUDIO_URL`` and calls
+    :meth:`categorize_note` for each note.
+    """
+
+    def __init__(
+        self,
+        host: str = "localhost",
+        port: int = 1234,
+        model: Optional[str] = None,
+    ):
+        self.host = host
+        self.port = port
+        # Point the module-level LM Studio helpers at this endpoint so all
+        # inference calls (categorize / entities / tags) target it. The
+        # module reads the env var on every call, so setting it here is
+        # sufficient for the lifetime of this process.
+        os.environ["LM_STUDIO_BASE_URL"] = f"http://{host}:{port}/v1"
+        if model:
+            os.environ["AI_CATEGORIZATION_MODEL"] = model
+
+    def categorize_note(
+        self,
+        title: str = "",
+        content: str = "",
+        existing_tags: Optional[List[str]] = None,
+        force_refresh: bool = False,
+    ) -> NoteCategorization:
+        """Categorize a note and return category, entities, tags, reasoning."""
+        analysis = analyze_note(
+            body=content,
+            tags=list(existing_tags or []),
+            title=title,
+            force_refresh=force_refresh,
+        )
+        return NoteCategorization(
+            category=analysis.category,
+            confidence=float(analysis.confidence),
+            entities=dict(analysis.entities),
+            reasoning=analysis.reasoning or "",
+            suggested_tags=list(analysis.tags),
+        )
 
 
 def _categorize(body: str, tags: List[str], title: str = "") -> CategorizationResult:
