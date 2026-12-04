@@ -223,10 +223,12 @@ class SessionManager:
             return None
 
         # Build conversation history for the summarization prompt
+        # Map internal entry types to OpenAI-compatible message roles
+        _TYPE_TO_ROLE = {"chunk": "user", "user": "user", "assistant": "assistant", "summary": "assistant"}
         history_messages = [
-            {"role": entry["type"], "content": entry["content"]}
+            {"role": _TYPE_TO_ROLE[entry["type"]], "content": entry["content"]}
             for entry in session["history"]
-            if entry["type"] in ("chunk", "user", "assistant")
+            if entry["type"] in _TYPE_TO_ROLE
         ]
 
         if not history_messages:
