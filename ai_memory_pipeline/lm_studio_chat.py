@@ -7,6 +7,7 @@ endpoint for on-demand summarization and other chat-based tasks.
 
 import logging
 import os
+import re
 import requests
 from typing import Any, Dict, List, Optional
 
@@ -33,35 +34,18 @@ class LMStudioChatClient:
     def _strip_thinking(raw_content: str) -> str:
         """Strip reasoning/thinking blocks from model output.
 
-        Handles both Qwen3-style (
-</think>
+        Handles both Qwen3-style (<think>...</think>) and Gemma-style
+        (<|channel|thought|>...<|end_of_thought|>) thinking blocks.
+        """
+        # Strip Qwen3-style think blocks
+        content = re.sub(r'<think>.*?</think>', '', raw_content, flags=re.DOTALL)
+        # Strip Gemma-style thought blocks
+        content = re.sub(r'<\|channel\|thought\|>.*?<\|end_of_thought\|>', '', content, flags=re.DOTALL)
+        # Strip any remaining raw think tags (Qwen3 variant)
+        content = re.sub(r'</think>.*?(?=</think>|$)', '', content, flags=re.DOTALL)
+        return content.strip()
 
-) and Gemma-style (
-</think>
-
-Now let me test with a higher max_tokens to see the full summary from qwen3.6:
-
-<tool_call>
-<function=shell>
-<parameter=command>
-$payload = @{
-    messages = @(
-        @{role="system"; content="You are a summarization assistant. Output ONLY a concise summary of the conversation. No thinking, no explanation."},
-        @{role="user"; content="Building a home automation system with Raspberry Pi and Home Assistant. Integrating smart lights, thermostats, and security cameras. Budget is $2000. Prioritize energy efficiency and privacy. Voice control preferred over app. Family of 4 with 2 kids. Concerned about data privacy with cloud solutions."}
-    )
-    model = "qwen/qwen3.6-35b-a3b"
-    temperature = 0.3
-    max_tokens = 2048
-    stream = $false
-} | ConvertTo-Json -Depth 10
-$r = Invoke-WebRequest -Uri http://192.168.0.19:1234/v1/chat/completions -Method Post -ContentType "application/json" -Body $payload -UseBasicParsing
-$result = $r.Content | ConvertFrom-Json
-$content = $result.choices[0].message.content
-# Strip thinking blocks
-$content = $content -replace '(?s)</think>.*', ''
-$content = $content.Trim()
-Write-Host "=== qwen3.6-35b-a3b summary (stripped) ==="
-Write-Host $content
+    def chat(self, messages: List[Dict[str, str]], temperature: float = 0.3, max_tokens: int = 1024) -> Optional[str]:
         """
         Send a chat completion request to LM Studio.
 
