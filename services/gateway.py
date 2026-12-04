@@ -27,6 +27,8 @@ from urllib.parse import urlparse
 SUMMARIZATION_MODEL = os.getenv("SUMMARIZATION_MODEL", "qwen/qwen3.6-35b-a3b")  # Explicit model for summarization
 SESSION_TTL_SECONDS = int(os.getenv("SESSION_TTL_SECONDS", "86400"))   # 24 hours
 SESSION_SUMMARY_THRESHOLD = int(os.getenv("SESSION_SUMMARY_THRESHOLD", "2000"))  # tokens
+SESSION_SUMMARY_MAX_TOKENS = int(os.getenv("SESSION_SUMMARY_MAX_TOKENS", "1024"))  # max tokens in generated summary
+SESSION_CLEANUP_INTERVAL = int(os.getenv("SESSION_CLEANUP_INTERVAL", "300"))  # periodic cleanup every 5 min
 
 # Configure logging
 logging.basicConfig(
@@ -233,12 +235,39 @@ def get_session_manager():
                     chat_client=chat_cl,
                     ttl_seconds=SESSION_TTL_SECONDS,
                     summary_threshold=SESSION_SUMMARY_THRESHOLD,
+                    max_summary_tokens=SESSION_SUMMARY_MAX_TOKENS,
                 )
                 logger.info(
                     "Gateway SessionManager initialized (TTL=%ds, threshold=%d tokens)",
                     SESSION_TTL_SECONDS, SESSION_SUMMARY_THRESHOLD,
                 )
     return _session_manager
+
+
+# ---------------------------------------------------------------------------
+# Periodic session cleanup (background task)
+# ---------------------------------------------------------------------------
+_cleanup_task: Optional[asyncio.Task] = None
+
+def _start_periodic_cleanup() -> None:
+    """Start a background task that cleans stale sessions at a fixed interval."""
+    global _cleanup_task
+    loop = asyncio.get_event_loop()
+    async def _cleanup_loop() -> None:
+        while True:
+            await asyncio.sleep(SESSION_CLEANUP_INTERVAL)
+            try:
+                sm = get_session_manager()
+                removed = sm.cleanup_stale_sessions()
+                if removed:
+                    logger.info("Periodic cleanup removed %d stale sessions", removed)
+            except Exception as exc:
+                logger.warning("Periodic session cleanup failed: %s", exc)
+    _cleanup_task = loop.create_task(_cleanup_loop())
+    logger.info(
+        "Periodic session cleanup started (interval=%ds)",
+        SESSION_CLEANUP_INTERVAL,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -389,19 +418,18 @@ async def process_document(request: ProcessRequest):
             index_status = "failed"
 
     # Phase 3: track session history (if session_id provided)
+    # Always track the original content so duplicate documents still update
+    # the session's token count and last_access timestamp.
     session_info = None
     if request.session_id:
         try:
             sm = get_session_manager()
-            # Combine all new chunk contents for session tracking
-            combined = "\n".join(d["text"] for d in docs_to_index)
-            if combined:
-                session = sm.add_to_session(request.session_id, combined, entry_type="chunk")
-                session_info = {
-                    "session_id": request.session_id,
-                    "total_tokens": session["total_tokens"],
-                    "has_summary": session.get("has_summary", False),
-                }
+            session = sm.add_to_session(request.session_id, request.content, entry_type="chunk")
+            session_info = {
+                "session_id": request.session_id,
+                "total_tokens": session["total_tokens"],
+                "has_summary": session.get("has_summary", False),
+            }
         except Exception as exc:
             logger.warning("Failed to track session %s: %s", request.session_id, exc)
 
@@ -420,7 +448,9 @@ async def process_document(request: ProcessRequest):
 async def _resolve_collection(collection: Optional[str]) -> str:
     """Verify Qdrant reachability and resolve the target collection."""
     try:
-        response = requests.get(f"{QDRANT_URL}/collections", timeout=HEALTH_TIMEOUT)
+        response = await asyncio.to_thread(
+            requests.get, f"{QDRANT_URL}/collections", timeout=HEALTH_TIMEOUT
+        )
         response.raise_for_status()
     except requests.RequestException as exc:
         raise HTTPException(status_code=502, detail=f"Qdrant unreachable at {QDRANT_URL}: {exc}")
@@ -546,8 +576,6 @@ async def _run_search(query: str, collection: Optional[str], limit: int, session
     if session_id:
         try:
             sm = get_session_manager()
-            # Clean up stale sessions (lightweight, runs on every search)
-            sm.cleanup_stale_sessions()
             # Fetch the latest summary
             session_summary = sm.get_session_summary(session_id)
             has_summary = bool(session_summary)
@@ -701,6 +729,8 @@ async def startup_event():
         "AI Memory Pipeline Gateway starting up (peers: %s)",
         ", ".join(f"{name}={url}" for name, url in PEER_SERVICES.items()),
     )
+    # Start periodic session cleanup in the background
+    _start_periodic_cleanup()
 
 
 @app.on_event("shutdown")

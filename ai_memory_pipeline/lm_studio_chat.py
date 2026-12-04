@@ -23,6 +23,10 @@ class LMStudioChatClient:
     currently loaded in LM Studio).
     """
 
+    # Pre-compiled regex patterns for thinking-block stripping.
+    _QWEN3_THINK_PATTERN = re.compile(r'</think>.*?</think>', re.DOTALL)
+    _GEMMA_THINK_PATTERN = re.compile(r'<\|channel\|thought\|>.*?<\|end_of_thought\|>', re.DOTALL)
+
     def __init__(self, host: str = "localhost", port: int = 1234, model: Optional[str] = None):
         self.host = host
         self.port = port
@@ -31,19 +35,19 @@ class LMStudioChatClient:
         self.timeout = int(os.getenv("LM_STUDIO_CHAT_TIMEOUT", "60"))
 
     @staticmethod
-    def _strip_thinking(raw_content: str) -> str:
+    def _strip_thinking(raw_content: str) -> Optional[str]:
         """Strip reasoning/thinking blocks from model output.
 
-        Handles both Qwen3-style (<think>...</think>) and Gemma-style
+        Handles Qwen3-style (</think>...</think>) and Gemma-style
         (<|channel|thought|>...<|end_of_thought|>) thinking blocks.
+
+        Returns None if stripping removes all content (indicates a failure
+        to produce a usable response).
         """
-        # Strip Qwen3-style think blocks
-        content = re.sub(r'<think>.*?</think>', '', raw_content, flags=re.DOTALL)
-        # Strip Gemma-style thought blocks
-        content = re.sub(r'<\|channel\|thought\|>.*?<\|end_of_thought\|>', '', content, flags=re.DOTALL)
-        # Strip any remaining raw think tags (Qwen3 variant)
-        content = re.sub(r'</think>.*?(?=</think>|$)', '', content, flags=re.DOTALL)
-        return content.strip()
+        content = LMStudioChatClient._QWEN3_THINK_PATTERN.sub('', raw_content)
+        content = LMStudioChatClient._GEMMA_THINK_PATTERN.sub('', content)
+        stripped = content.strip()
+        return stripped if stripped else None
 
     def chat(self, messages: List[Dict[str, str]], temperature: float = 0.3, max_tokens: int = 1024) -> Optional[str]:
         """
@@ -81,15 +85,22 @@ class LMStudioChatClient:
                 return None
 
             data = response.json()
-            raw_content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+            choices = data.get("choices")
+            if not choices:
+                logger.warning("LM Studio chat completions returned empty choices")
+                return None
+            raw_content = choices[0].get("message", {}).get("content", "")
             content = self._strip_thinking(raw_content)
+            if content is None:
+                logger.warning("LM Studio returned content that was fully stripped by thinking-block removal")
+                return None
             logger.info("LM Studio chat completions returned %d chars (raw %d)", len(content), len(raw_content))
             return content
 
         except requests.RequestException as exc:
             logger.warning("LM Studio chat completions failed: %s", exc)
             return None
-        except (KeyError, IndexError, ValueError) as exc:
+        except (KeyError, ValueError) as exc:
             logger.warning("Unexpected LM Studio chat completions response: %s", exc)
             return None
 
