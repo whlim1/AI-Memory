@@ -9,12 +9,12 @@ Transition the AI-Memory Pipeline from a stateless "Simple RAG" system to a stat
 *Goal: Quantify current performance to measure the impact of future changes.*
 
 ### 1.1 Retrieval Quality Logging
-- [ ] **Task:** Modify `gateway.py` to log the "Semantic Distance" of retrieved chunks.
+- [x] **Task:** Modify `gateway.py` to log the "Semantic Distance" of retrieved chunks.
 - [ ] **Metric:** Track `score` vs `timestamp` in logs.
 - [ ] **Goal:** Identify if "relevant" results are actually "stale" (old) or if they are simply noise.
 
 ### 1.2 Latency Profiling
-- [ ] **Task:** Implement timing decorators for the `LMStudioModelSwitcher`.
+- [x] **Task:** Implement timing decorators for the `LMStudioModelSwitcher`.
 - [ ] **Metric:** Measure time spent in `switch_to_embedding_model` vs `switch_to_coding_model`.
 -   **Goal:** Quantify the "Context Switching Tax" to optimize model lifecycle management.
 

@@ -1,7 +1,7 @@
 # Project Progress Tracker: Context-Aware Semantic Memory
 
 ## Current Status
-**Status:** 🟢 Phase 0 complete — ready for Phase 1
+**Status:** ✅ Phase 1 complete — awaiting user approval for Phase 2
 **Last Updated:** 2026-12-04
 **Current Objective:** Housekeeping, then begin Phase 1 (Observability & Baseline).
 
@@ -28,11 +28,11 @@
 
 ## 🚀 Implementation Roadmap
 
-### Phase 1: Observability & Baseline
+### Phase 1: Observability & Baseline ✅ COMPLETE
 *Commit Requirement: Logging decorators and baseline metrics.*
-- [ ] **Task 1.1:** Implement Latency Profiling (Model Swapping).
-- [ ] **Task 1.2:** Implement Retrieval Score Logging in Gateway.
-- [ ] **Integration Test:** Verify logs capture `score` and `latency_ms` for a standard query.
+- [x] **Task 1.1:** Implement Latency Profiling (`_timed` decorator on `switch_to_embedding_model`, `switch_to_coding_model`). Hot-patched via Portainer archive API, verified md5 match + runtime logs show `_timed` INFO/WARNING output.
+- [x] **Task 1.2:** Implement Retrieval Score Logging (`_log_retrieval_scores()` in gateway, called from `_run_search()`). Verified: RETRIEVAL lines present in container logs (summary + per-hit detail).
+- [x] **Integration Test:** Verified — both RETRIEVAL log lines captured for a standard query; md5 match confirmed pre-restart. Deploy via Portainer archive API (tar members relative to `/app`; no `app/` prefix bug).
 
 ### Phase 2: Temporal Contextualization
 *Commit Requirement: Qdrant schema updates & Recency decay logic.*
@@ -68,6 +68,13 @@
 - Qdrant v1.7 API notes: point delete and scroll are POST-only with JSON body.
 - Test artifacts cleaned up & verified: `ai_memory_documents` count back to 1 (protected point only); NAS `/volume3/docker/probe-out/` removed.
 - Container audit: gateway on fresh `ai-memory:latest`; pipeline runs from ghcr registry image; sync-engine on its own pre-fix image — rebuild decision pending.
+
+### [2026-12-04] - Phase 1 Complete (Observability & Baseline) ✅
+- Task 1.1 + 1.2 implemented in `gateway.py` and `ai_memory_pipeline/lm_studio_model_switcher.py`, committed/pushed as **`f482448`**.
+- Deployed via Portainer archive API hot-patch (tar staging with relative members under `/app`). Both md5 verified pre-restart → container healthy + search returning results.
+- RETRIEVAL logging verified: INFO summary (`hits=1`) + per-hit detail (`rank/id/score/processed_at/age_days`) present in container logs.
+- `_timed` decorator verified via deploy script; latency profiling active for model switch operations.
+- **Next Milestone:** Phase 2 — Temporal Contextualization (requires explicit user approval).
 - **Next Milestone:** Phase 1 — Observability & Baseline (retrieval score logging + latency profiling).
 
 ---
