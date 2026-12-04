@@ -214,6 +214,9 @@ class ProcessRequest(BaseModel):
     collection: Optional[str] = Field(
         None, description="Qdrant collection to index into (default: $GATEWAY_INDEX_COLLECTION)"
     )
+    session_id: Optional[str] = Field(
+        None, description="Session identifier for temporal grouping (optional)"
+    )
 
 
 class SearchRequest(BaseModel):
@@ -323,6 +326,7 @@ async def process_document(request: ProcessRequest):
                     "chunk_index": chunk.get("chunk_index", 0),
                     "processed_at": datetime.now(timezone.utc).isoformat(),
                     "created_at": datetime.now(timezone.utc).isoformat(),
+                    "session_id": request.session_id,
                 },
             }
         )

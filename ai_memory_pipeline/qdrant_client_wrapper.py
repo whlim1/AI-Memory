@@ -174,7 +174,7 @@ class QdrantManager:
                 session_filter = Filter(
                     must=[
                         FieldCondition(
-                            key="metadata.session_id",
+                            key="session_id",
                             match=MatchValue(value=session_id),
                         )
                     ]
@@ -227,7 +227,7 @@ class QdrantManager:
             session_filter = Filter(
                 must=[
                     FieldCondition(
-                        key="metadata.session_id",
+                        key="session_id",
                         match=MatchValue(value=session_id),
                     )
                 ]
@@ -268,7 +268,7 @@ class QdrantManager:
             time_filter = Filter(
                 must=[
                     FieldCondition(
-                        key="metadata.created_at",
+                        key="created_at",
                         range=Range(
                             gte=start,
                             lte=end,
