@@ -42,12 +42,13 @@ class LMStudioChatClient:
             The assistant's response text, or None on failure.
         """
         payload: Dict[str, Any] = {
-            "model": self.model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": False,
         }
+        if self.model is not None:
+            payload["model"] = self.model
 
         try:
             response = requests.post(
