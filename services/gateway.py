@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 from urllib.parse import urlparse
 
 # Phase 3: session summarization config
-SUMMARIZATION_MODEL = os.getenv("SUMMARIZATION_MODEL", None)  # None = use loaded model
+SUMMARIZATION_MODEL = os.getenv("SUMMARIZATION_MODEL", "qwen/qwen3.6-35b-a3b")  # Explicit model for summarization
 SESSION_TTL_SECONDS = int(os.getenv("SESSION_TTL_SECONDS", "86400"))   # 24 hours
 SESSION_SUMMARY_THRESHOLD = int(os.getenv("SESSION_SUMMARY_THRESHOLD", "2000"))  # tokens
 
@@ -171,7 +171,7 @@ def _lm_studio_host_port() -> Tuple[str, int]:
 # Lazy singletons for the Qdrant / LM Studio clients (created on first use so
 # gateway startup never depends on the backing infrastructure).
 # ---------------------------------------------------------------------------
-_state_lock = threading.Lock()
+_state_lock = threading.RLock()
 _qdrant_manager: Optional[Any] = None
 _embedder: Optional[Any] = None
 _session_manager: Optional[Any] = None

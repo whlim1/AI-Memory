@@ -29,7 +29,39 @@ class LMStudioChatClient:
         self.model = model  # None = use whatever is currently loaded
         self.timeout = int(os.getenv("LM_STUDIO_CHAT_TIMEOUT", "60"))
 
-    def chat(self, messages: List[Dict[str, str]], temperature: float = 0.3, max_tokens: int = 2048) -> Optional[str]:
+    @staticmethod
+    def _strip_thinking(raw_content: str) -> str:
+        """Strip reasoning/thinking blocks from model output.
+
+        Handles both Qwen3-style (
+</think>
+
+) and Gemma-style (
+</think>
+
+Now let me test with a higher max_tokens to see the full summary from qwen3.6:
+
+<tool_call>
+<function=shell>
+<parameter=command>
+$payload = @{
+    messages = @(
+        @{role="system"; content="You are a summarization assistant. Output ONLY a concise summary of the conversation. No thinking, no explanation."},
+        @{role="user"; content="Building a home automation system with Raspberry Pi and Home Assistant. Integrating smart lights, thermostats, and security cameras. Budget is $2000. Prioritize energy efficiency and privacy. Voice control preferred over app. Family of 4 with 2 kids. Concerned about data privacy with cloud solutions."}
+    )
+    model = "qwen/qwen3.6-35b-a3b"
+    temperature = 0.3
+    max_tokens = 2048
+    stream = $false
+} | ConvertTo-Json -Depth 10
+$r = Invoke-WebRequest -Uri http://192.168.0.19:1234/v1/chat/completions -Method Post -ContentType "application/json" -Body $payload -UseBasicParsing
+$result = $r.Content | ConvertFrom-Json
+$content = $result.choices[0].message.content
+# Strip thinking blocks
+$content = $content -replace '(?s)</think>.*', ''
+$content = $content.Trim()
+Write-Host "=== qwen3.6-35b-a3b summary (stripped) ==="
+Write-Host $content
         """
         Send a chat completion request to LM Studio.
 
@@ -65,8 +97,9 @@ class LMStudioChatClient:
                 return None
 
             data = response.json()
-            content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-            logger.info("LM Studio chat completions returned %d chars", len(content))
+            raw_content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+            content = self._strip_thinking(raw_content)
+            logger.info("LM Studio chat completions returned %d chars (raw %d)", len(content), len(raw_content))
             return content
 
         except requests.RequestException as exc:
