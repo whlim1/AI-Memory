@@ -15,6 +15,7 @@ import logging
 import os
 import time
 import threading
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -265,11 +266,13 @@ class SessionManager:
             return
 
         try:
-            # Use a fixed point ID per session (overwrites previous snapshot).
+            # Use a deterministic UUID as the point ID (Qdrant requires uint64
+            # or canonical UUID strings for point IDs).
+            point_id = uuid.uuid5(uuid.NAMESPACE_DNS, f"session-snapshot:{session_id}")
             # Store only metadata — keep full history in memory.
             # Use a zero vector since we don't need semantic search for snapshots.
             point = {
-                "id": f"snapshot-{session_id}",
+                "id": str(point_id),
                 "vector": [0.0] * 1024,
                 "payload": {
                     "session_id": session_id,
