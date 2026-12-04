@@ -1,0 +1,99 @@
+"""
+LM Studio chat completions client for AI Memory Pipeline.
+
+Provides a lightweight wrapper around LM Studio's /v1/chat/completions
+endpoint for on-demand summarization and other chat-based tasks.
+"""
+
+import logging
+import os
+import requests
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+
+class LMStudioChatClient:
+    """
+    Client for LM Studio's chat completions API.
+
+    Uses the /v1/chat/completions endpoint. The model used is determined
+    by the SUMMARIZATION_MODEL env var (default: uses whatever model is
+    currently loaded in LM Studio).
+    """
+
+    def __init__(self, host: str = "localhost", port: int = 1234, model: Optional[str] = None):
+        self.host = host
+        self.port = port
+        self.base_url = f"http://{host}:{port}"
+        self.model = model  # None = use whatever is currently loaded
+        self.timeout = int(os.getenv("LM_STUDIO_CHAT_TIMEOUT", "60"))
+
+    def chat(self, messages: List[Dict[str, str]], temperature: float = 0.3, max_tokens: int = 2048) -> Optional[str]:
+        """
+        Send a chat completion request to LM Studio.
+
+        Args:
+            messages: List of {"role": "system"|"user"|"assistant", "content": str}
+            temperature: Sampling temperature (default 0.3 for deterministic summaries)
+            max_tokens: Maximum tokens in response
+
+        Returns:
+            The assistant's response text, or None on failure.
+        """
+        payload: Dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+
+        try:
+            response = requests.post(
+                f"{self.base_url}/v1/chat/completions",
+                json=payload,
+                timeout=self.timeout,
+            )
+            if response.status_code != 200:
+                logger.warning(
+                    "LM Studio chat completions returned %d: %s",
+                    response.status_code,
+                    response.text[:300],
+                )
+                return None
+
+            data = response.json()
+            content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+            logger.info("LM Studio chat completions returned %d chars", len(content))
+            return content
+
+        except requests.RequestException as exc:
+            logger.warning("LM Studio chat completions failed: %s", exc)
+            return None
+        except (KeyError, IndexError, ValueError) as exc:
+            logger.warning("Unexpected LM Studio chat completions response: %s", exc)
+            return None
+
+    def summarize_session(self, history: List[Dict[str, str]], system_prompt: str = "") -> Optional[str]:
+        """
+        Generate a summary of session history.
+
+        Args:
+            history: List of {"role": str, "content": str} message dicts
+            system_prompt: Optional system prompt (default provided)
+
+        Returns:
+            Summary text or None on failure.
+        """
+        if not system_prompt:
+            system_prompt = (
+                "You are a context summarization assistant. "
+                "Your job is to extract key facts, decisions, and context from a conversation "
+                "and produce a concise summary that will help future context."
+            )
+
+        messages = [{"role": "system", "content": system_prompt}] + history
+
+        result = self.chat(messages, temperature=0.3, max_tokens=1024)
+        return result

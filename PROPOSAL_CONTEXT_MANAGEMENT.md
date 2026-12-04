@@ -40,24 +40,24 @@ Transition the AI-Memory Pipeline from a stateless "Simple RAG" system to a stat
 
 ---
 
-## Phase 3: Session-Based Summarization (The "Intelligence")
+## Phase 3: Session-Based Summarization (The "Intelligence") ✅ COMPLETE
 *Goal: Provide the LLM with a persistent "Short-Term Memory".*
 
-### 3.1 Session State Management
-- [ ] **Task:** Introduce a `SessionManager` service (or logic in Gateway).
-- [ ] **Storage:** Use a lightweight KV store (Redis or a dedicated Qdrant collection) to hold active `session_history`.
+### 3.1 Session State Management ✅
+- [x] **Task:** `SessionManager` implemented in `ai_memory_pipeline/session_manager.py`.
+- [x] **Storage:** In-memory dict + Qdrant snapshots (dedicated `session_snapshots` collection). TTL-based cleanup (default 24h).
 
-### 3.2 The "Rolling Summary" Engine
-- [ ] **Task:** Implement a background task that triggers when `session_history` exceeds $N$ tokens.
-- [ ] **Process:** 
-    1. Send history to the `coding-model`.
+### 3.2 The "Rolling Summary" Engine ✅
+- [x] **Task:** Summarization triggered when session exceeds `SESSION_SUMMARY_THRESHOLD` tokens (default 2000).
+- [x] **Process:** 
+    1. Session history sent to LM Studio chat completions via `LMStudioChatClient` (`ai_memory_pipeline/lm_studio_chat.py`).
     2. Prompt: *"Summarize the key facts and decisions from this conversation for future context."*
-    3. Store the summary as a "Virtual Chunk" in the session state.
+    3. Summary stored as a Qdrant point with `is_summary: true` in the `session_snapshots` collection.
 
-### 3.3 Context Injection
-- [ ] **Task:** Update `/api/v1/search` to fetch both the `Session Summary` and the `Qdrant Results`.
-- [ ] **Prompt Engineering:** Modify the system prompt to include:
-    > "Current Session Summary: {summary} \n\n Relevant Memories: {retrieved_chunks}"
+### 3.3 Context Injection ✅
+- [x] **Task:** `/api/v1/search` now returns `has_summary` + `summary` fields when `session_id` provided.
+- [x] **Response format:** `{summary: "...", has_summary: true, results: [...]}` — caller injects into LLM prompt.
+- [x] **Session tracking:** `/api/v1/process` tracks session history when `session_id` provided in request.
 
 ---
 

@@ -23,6 +23,11 @@ from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 from urllib.parse import urlparse
 
+# Phase 3: session summarization config
+SUMMARIZATION_MODEL = os.getenv("SUMMARIZATION_MODEL", None)  # None = use loaded model
+SESSION_TTL_SECONDS = int(os.getenv("SESSION_TTL_SECONDS", "86400"))   # 24 hours
+SESSION_SUMMARY_THRESHOLD = int(os.getenv("SESSION_SUMMARY_THRESHOLD", "2000"))  # tokens
+
 # Configure logging
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -169,6 +174,8 @@ def _lm_studio_host_port() -> Tuple[str, int]:
 _state_lock = threading.Lock()
 _qdrant_manager: Optional[Any] = None
 _embedder: Optional[Any] = None
+_session_manager: Optional[Any] = None
+_chat_client: Optional[Any] = None
 
 
 def get_qdrant_manager():
@@ -194,6 +201,44 @@ def get_embedder():
                 _embedder = LMStudioEmbedder(host=host, port=port)
                 logger.info("Gateway LMStudioEmbedder initialized at %s:%s", host, port)
     return _embedder
+
+
+def get_chat_client():
+    """Return a shared LMStudioChatClient (created on first use)."""
+    global _chat_client
+    if _chat_client is None:
+        with _state_lock:
+            if _chat_client is None:
+                from ai_memory_pipeline.lm_studio_chat import LMStudioChatClient
+                host, port = _lm_studio_host_port()
+                _chat_client = LMStudioChatClient(host=host, port=port, model=SUMMARIZATION_MODEL)
+                logger.info(
+                    "Gateway LMStudioChatClient initialized at %s:%s (model=%s)",
+                    host, port, SUMMARIZATION_MODEL or "auto",
+                )
+    return _chat_client
+
+
+def get_session_manager():
+    """Return a shared SessionManager (created on first use)."""
+    global _session_manager
+    if _session_manager is None:
+        with _state_lock:
+            if _session_manager is None:
+                from ai_memory_pipeline.session_manager import SessionManager
+                qdrant_mgr = get_qdrant_manager()
+                chat_cl = get_chat_client()
+                _session_manager = SessionManager(
+                    qdrant_manager=qdrant_mgr,
+                    chat_client=chat_cl,
+                    ttl_seconds=SESSION_TTL_SECONDS,
+                    summary_threshold=SESSION_SUMMARY_THRESHOLD,
+                )
+                logger.info(
+                    "Gateway SessionManager initialized (TTL=%ds, threshold=%d tokens)",
+                    SESSION_TTL_SECONDS, SESSION_SUMMARY_THRESHOLD,
+                )
+    return _session_manager
 
 
 # ---------------------------------------------------------------------------
@@ -343,6 +388,23 @@ async def process_document(request: ProcessRequest):
             logger.warning("Indexing failed for %s: %s", base_id, exc)
             index_status = "failed"
 
+    # Phase 3: track session history (if session_id provided)
+    session_info = None
+    if request.session_id:
+        try:
+            sm = get_session_manager()
+            # Combine all new chunk contents for session tracking
+            combined = "\n".join(d["text"] for d in docs_to_index)
+            if combined:
+                session = sm.add_to_session(request.session_id, combined, entry_type="chunk")
+                session_info = {
+                    "session_id": request.session_id,
+                    "total_tokens": session["total_tokens"],
+                    "has_summary": session.get("has_summary", False),
+                }
+        except Exception as exc:
+            logger.warning("Failed to track session %s: %s", request.session_id, exc)
+
     return {
         "chunks": results,
         "total_chunks": len(results),
@@ -351,6 +413,7 @@ async def process_document(request: ProcessRequest):
         "collection": collection_name,
         "index_status": index_status,
         "source_filename": request.filename,
+        "session": session_info,
     }
 
 
@@ -477,11 +540,28 @@ async def _run_search(query: str, collection: Optional[str], limit: int, session
 
     _log_retrieval_scores(query, target, hits)
 
+    # Phase 3: fetch session summary for context injection (if session_id provided)
+    session_summary = None
+    has_summary = False
+    if session_id:
+        try:
+            sm = get_session_manager()
+            # Clean up stale sessions (lightweight, runs on every search)
+            sm.cleanup_stale_sessions()
+            # Fetch the latest summary
+            session_summary = sm.get_session_summary(session_id)
+            has_summary = bool(session_summary)
+        except Exception as exc:
+            logger.warning("Failed to fetch session summary for %s: %s", session_id, exc)
+
     return {
         "query": query,
         "collection": target,
         "total_results": len(hits),
         "decay_lambda": RECENT_DECAY_LAMBDA,
+        "session_id": session_id,
+        "has_summary": has_summary,
+        "summary": session_summary,
         "results": [
             {
                 "id": hit["id"],

@@ -295,6 +295,52 @@ class QdrantManager:
             logger.error(f"Filter by time range failed: {e}")
             return []
 
+    def filter_by_flag(
+        self,
+        collection_name: str,
+        flag_key: str,
+        flag_value: bool,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """Retrieve points where a boolean payload field matches a value.
+
+        Args:
+            collection_name: Qdrant collection to search.
+            flag_key: Payload field name (e.g. "is_snapshot", "is_summary").
+            flag_value: Boolean value to match.
+            limit: Maximum results to return.
+
+        Returns:
+            List of matching points with payloads.
+        """
+        try:
+            flag_filter = Filter(
+                must=[
+                    FieldCondition(
+                        key=flag_key,
+                        match=MatchValue(value=flag_value),
+                    )
+                ]
+            )
+            results = self.client.scroll(
+                collection_name=collection_name,
+                scroll_filter=flag_filter,
+                limit=limit,
+                with_payload=True,
+                with_vectors=False,
+            )
+            return [
+                {
+                    "id": point.id,
+                    "score": 0.0,
+                    "payload": point.payload or {},
+                }
+                for point in results[0]
+            ]
+        except Exception as e:
+            logger.error(f"Filter by flag '{flag_key}'={flag_value} failed: {e}")
+            return []
+
     def upsert_documents(self, collection_name: str, documents: List[Dict[str, Any]]) -> bool:
         """
         Batch upsert multiple documents into Qdrant.
