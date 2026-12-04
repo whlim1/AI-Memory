@@ -31,6 +31,12 @@ Transition the AI-Memory Pipeline from a stateless "Simple RAG" system to a stat
 - [x] **Task:** Implement a "Decay Function" in `gateway.py`.
 -   - **Formula:** $FinalScore = SemanticScore \times e^{-\lambda(t_{now} - t_{doc})}$
 - [x] **Goal:** Prevent ancient documents from overriding highly relevant recent conversations.
+- [x] **E2E Verified (2026-12-04):** Full pipeline test (gateway → chunking → embedding → Qdrant) successful. Decay scores, raw scores, and age_days all present in response. Session filtering confirmed (0 results for non-matching session_id).
+
+### ⚠️ Bug Fix: `filter` → `query_filter`
+- **Root cause:** qdrant-client Python API expects `query_filter` kwarg, not `filter`. Using `filter` caused silent empty results.
+- **Fix:** `qdrant_client_wrapper.py` line 198 — committed as `6538cbf`, pushed to origin/master.
+- **Impact:** `session_id` filter and time range filters now work correctly at payload top level (not nested in `metadata`).
 
 ---
 

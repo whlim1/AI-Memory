@@ -75,5 +75,39 @@
 - Phase 2 verified: `decay_lambda: 0.01` in response; `raw_score`/`age_days` fields present; session filtering confirmed (0 results for non-matching session).
 - **Next Milestone:** Phase 3 — Session-Based Summarization (requires explicit user approval).
 
+### [2026-12-04] - E2E Baseline Verification & Bug Fix
+- **E2E document submission test:** Successful — gateway → chunking → embedding → Qdrant full pipeline verified. Document chunked and indexed into `ai_memory_documents` collection.
+- **Bug #1 (CRITICAL):** `filter` → `query_filter` kwarg fix in `qdrant_client_wrapper.py`. qdrant-client Python API expects `query_filter` — using `filter` caused silent empty results. Verified: `session_id` filter now returns correct results.
+- **Bug #3 verified:** `created_at` time range filter works at top level (payload fields not nested in `metadata`).
+- Fix committed as **`6538cbf`** and pushed to `https://github.com/whlim1/AI-Memory`.
+- **Container state:** Two sets running simultaneously (see below — awaiting user clarification).
+- **Portainer build API limitation:** `POST /api/endpoints/3/docker/build` doesn't support local paths or tar archive URLs — returns "Cannot locate specified Dockerfile" for both. Affects rebuilding `ai-memory:latest` with the fix.
+
 ---
 *Note: Each phase requires explicit user approval before proceeding to the next.*
+
+---
+
+## 🐳 Container Inventory (2026-12-04)
+
+### AI-Memory Project (old compose, `/data/compose/32/`)
+| Container | Image | Network | IP | Port (host) | Status |
+|---|---|---|---|---|---|
+| `AI-Memory-pipeline` | `ai-memory:latest` | AI-Memory-network | 192.168.160.2 | 8001 | Running (10h) |
+| `AI-Memory-qdrant` | `qdrant/qdrant:v1.7.0` | AI-Memory-network | 192.168.160.4 | 6335/6336 | Running (10h) |
+
+### Peer Services (manually created from override config)
+| Container | Image | Network | IP | Status |
+|---|---|---|---|---|
+| `chunking` | `ai-memory:latest` | AI-Memory-network | 192.168.160.10 | Running (2h) |
+| `model-cache` | `ai-memory:latest` | AI-Memory-network | 192.168.160.11 | Running (2h) |
+| `embedding` | `ai-memory:latest` | AI-Memory-network | 192.168.160.12 | Running (2h) |
+| `deduplication` | `ai-memory:latest` | AI-Memory-network | 192.168.160.13 | Running (2h) |
+
+### Other AI-Memory Containers
+| Container | Project | Network | Status |
+|---|---|---|---|
+| `api-gateway` | Manual | AI-Memory-network + bridge | Running (17m), host port 8002 |
+| `AI-Memory-sync-engine` | `sync_engine` | AI-Memory-network | Running (10h) |
+
+> **⚠️ Awaiting user clarification:** Two gateway sets exist — old compose `AI-Memory-pipeline` (port 8001) vs. new manual `api-gateway` (port 8002). Which set is correct for Phase 1?
