@@ -90,6 +90,11 @@ class QdrantManager:
 
         logger.info(f"Connected to Qdrant at {self.url}")
 
+        # HTTP session for raw API calls (avoids qdrant-client serialization issues)
+        self._http = __import__("requests").Session()
+        if api_key:
+            self._http.headers["Authorization"] = f"Api-key {api_key}"
+
     def create_collection(self, collection_name: str, vector_size: int = 1536, distance: str = "Cosine") -> bool:
         """
         Create a new collection in Qdrant.
@@ -396,6 +401,53 @@ class QdrantManager:
             return True
         except Exception as e:
             logger.error(f"Failed to upsert documents: {e}")
+            return False
+
+    def upsert_points(
+        self,
+        collection_name: str,
+        points: List[Dict[str, Any]],
+        wait: bool = True,
+    ) -> bool:
+        """
+        Upsert points with pre-built vectors (no embedding generation).
+
+        Uses raw HTTP to avoid qdrant-client PointStruct serialization issues
+        that produce 'did not match any variant of untagged enum PointInsertOperations'.
+
+        Args:
+            collection_name: Name of the collection.
+            points: List of dicts with 'id', 'vector', and 'payload' keys.
+            wait: Whether to wait for the upsert to complete.
+
+        Returns:
+            True if successful, False otherwise.
+        """
+        try:
+            import json as json_lib
+
+            body = {
+                "points": [
+                    {
+                        "id": p["id"],
+                        "vector": p["vector"],
+                        "payload": p.get("payload") or {},
+                    }
+                    for p in points
+                ],
+                "wait": wait,
+            }
+
+            url = f"{self.url}/collections/{collection_name}/points"
+            resp = self._http.put(url, json=body, timeout=30)
+            if resp.status_code in (200, 201, 204):
+                logger.info("Upserted %d points to collection '%s'", len(points), collection_name)
+                return True
+            else:
+                logger.error("Failed to upsert points: %s", resp.text)
+                return False
+        except Exception as e:
+            logger.error("Failed to upsert points: %s", e)
             return False
 
     def get_document(self, collection_name: str, document_id: str) -> Optional[Dict[str, Any]]:

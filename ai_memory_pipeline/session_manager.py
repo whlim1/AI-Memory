@@ -53,9 +53,24 @@ class SessionManager:
         self._sessions: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.Lock()
 
-        # Load active sessions from Qdrant on startup
+        # Ensure the collection exists, then load active sessions from Qdrant on startup
         if self.qdrant_manager:
+            self._ensure_collection()
             self._load_from_qdrant()
+
+    def _ensure_collection(self) -> None:
+        """Create the session collection if it does not exist."""
+        try:
+            collections = self.qdrant_manager.list_collections()
+            if self.collection not in collections:
+                self.qdrant_manager.create_collection(
+                    self.collection,
+                    vector_size=1024,
+                    distance="Cosine",
+                )
+                logger.info("Created collection '%s' for session snapshots", self.collection)
+        except Exception as exc:
+            logger.warning("Failed to ensure collection '%s': %s", self.collection, exc)
 
     # ------------------------------------------------------------------
     # Session CRUD
@@ -250,25 +265,24 @@ class SessionManager:
             return
 
         try:
-            self.qdrant_manager.upsert_documents(
-                self.collection,
-                [
-                    {
-                        "id": f"snapshot-{session_id}-{int(time.time())}",
-                        "text": f"Session {session_id} snapshot",
-                        "metadata": {
-                            "session_id": session_id,
-                            "is_snapshot": True,
-                            "history": session["history"],
-                            "total_tokens": session["total_tokens"],
-                            "last_access": session["last_access"],
-                            "created_at": session["created_at"],
-                            "has_summary": session.get("has_summary", False),
-                            "created_at_ts": datetime.now(timezone.utc).isoformat(),
-                        },
-                    }
-                ],
-            )
+            # Use a fixed point ID per session (overwrites previous snapshot).
+            # Store only metadata — keep full history in memory.
+            # Use a zero vector since we don't need semantic search for snapshots.
+            point = {
+                "id": f"snapshot-{session_id}",
+                "vector": [0.0] * 1024,
+                "payload": {
+                    "session_id": session_id,
+                    "is_snapshot": True,
+                    "total_tokens": session["total_tokens"],
+                    "last_access": session["last_access"],
+                    "created_at": session["created_at"],
+                    "has_summary": session.get("has_summary", False),
+                    "history_entry_count": len(session["history"]),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                },
+            }
+            self.qdrant_manager.upsert_points(self.collection, [point])
         except Exception as exc:
             logger.warning("Failed to snapshot session to Qdrant: %s", exc)
 
