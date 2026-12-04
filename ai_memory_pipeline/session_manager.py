@@ -174,13 +174,14 @@ class SessionManager:
 
         if self.qdrant_manager:
             try:
-                self.qdrant_manager.upsert_documents(
+                point_id = uuid.uuid5(uuid.NAMESPACE_DNS, f"session-summary:{session_id}:{int(time.time())}")
+                self.qdrant_manager.upsert_points(
                     self.collection,
                     [
                         {
-                            "id": f"summary-{session_id}-{int(time.time())}",
-                            "text": summary_content,
-                            "metadata": {
+                            "id": str(point_id),
+                            "vector": [0.0] * 1024,
+                            "payload": {
                                 "session_id": session_id,
                                 "is_summary": True,
                                 "summary_content": summary_content,
