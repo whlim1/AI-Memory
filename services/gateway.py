@@ -362,6 +362,38 @@ async def _resolve_collection(collection: Optional[str]) -> str:
     return collection
 
 
+def _log_retrieval_scores(query: str, collection: str, hits: List[Dict[str, Any]]) -> None:
+    """Phase 1 baseline metric: log each retrieved chunk's similarity score
+    alongside its index timestamp so relevant-but-stale results can be told
+    apart from noise. Emits one summary line plus one line per hit."""
+    now = datetime.now(timezone.utc)
+    logger.info("RETRIEVAL query=%r collection=%s hits=%d", query, collection, len(hits))
+    for rank, hit in enumerate(hits):
+        payload = hit.get("payload") or {}
+        metadata = payload.get("metadata") if isinstance(payload, dict) else None
+        processed_at = (
+            payload.get("processed_at")
+            or (metadata.get("processed_at") if isinstance(metadata, dict) else None)
+        )
+        age_days: Optional[float] = None
+        if isinstance(processed_at, str):
+            try:
+                stamped = datetime.fromisoformat(processed_at.replace("Z", "+00:00"))
+                age_days = (now - stamped).total_seconds() / 86400.0
+            except ValueError:
+                logger.debug(
+                    "Unparseable processed_at for hit %s: %r", hit.get("id"), processed_at
+                )
+        logger.info(
+            "RETRIEVAL hit rank=%d id=%s score=%.6f processed_at=%s age_days=%s",
+            rank + 1,
+            hit.get("id"),
+            float(hit.get("score") or 0.0),
+            processed_at if processed_at is not None else "unknown",
+            f"{age_days:.2f}" if age_days is not None else "unknown",
+        )
+
+
 async def _run_search(query: str, collection: Optional[str], limit: int):
     """Embed the query with LM Studio and search Qdrant for similar memories."""
     target = await _resolve_collection(collection)
@@ -380,6 +412,8 @@ async def _run_search(query: str, collection: Optional[str], limit: int):
     # Similarity search (Qdrant connectivity already verified above)
     manager = get_qdrant_manager()
     hits = await asyncio.to_thread(manager.search_similar, target, vector, limit)
+
+    _log_retrieval_scores(query, target, hits)
 
     return {
         "query": query,

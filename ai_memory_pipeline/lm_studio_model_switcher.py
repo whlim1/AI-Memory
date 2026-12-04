@@ -5,12 +5,40 @@ This module provides automated model switching between different models
 in LM Studio to optimize memory usage.
 """
 
+import functools
 import requests
 import logging
 import time
 from typing import Optional, List, Dict, Any
 
 logger = logging.getLogger(__name__)
+
+
+def _timed(func):
+    """Timing decorator for baseline latency profiling of model switches.
+
+    Logs wall-clock duration in milliseconds for every call so the
+    'context switching tax' can be quantified from container logs.
+    """
+
+    @functools.wraps(func)
+    def wrapper(self, *args, **kwargs):
+        start = time.perf_counter()
+        try:
+            result = func(self, *args, **kwargs)
+        except Exception as e:
+            elapsed_ms = (time.perf_counter() - start) * 1000
+            logger.warning(
+                f"model-switch {func.__name__} failed after {elapsed_ms:.1f} ms: {e}"
+            )
+            raise
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        logger.info(
+            f"model-switch {func.__name__} completed in {elapsed_ms:.1f} ms (result={result})"
+        )
+        return result
+
+    return wrapper
 
 
 class LMStudioModelSwitcher:
@@ -220,6 +248,7 @@ class LMStudioModelSwitcher:
         self.current_model = target_model_id
         return True
     
+    @_timed
     def switch_to_embedding_model(self) -> bool:
         """Switch to the embedding model for vector generation."""
         # Try common embedding model names
@@ -243,6 +272,7 @@ class LMStudioModelSwitcher:
         logger.error("No embedding model found in LM Studio")
         return False
     
+    @_timed
     def switch_to_coding_model(self) -> bool:
         """Switch to the coding/model for chat/completions."""
         # Try common coding model names
