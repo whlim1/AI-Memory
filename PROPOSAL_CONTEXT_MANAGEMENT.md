@@ -24,13 +24,13 @@ Transition the AI-Memory Pipeline from a stateless "Simple RAG" system to a stat
 *Goal: Ensure recent information is prioritized during retrieval.*
 
 ### 2.1 Metadata Enrichment
-- [ ] **Task:** Update the ingestion pipeline to include `created_at` (ISO8601) and `session_id` in the Qdrant payload.
-- [ ] **Task:** Update the `QdrantManager` wrapper to support filtering by time range or session.
+- [x] **Task:** Update the ingestion pipeline to include `created_at` (ISO8601) and `session_id` in the Qdrant payload.
+- [x] **Task:** Update the `QdrantManager` wrapper to support filtering by time range or session.
 
 ### 2.2 Recency-Weighted Retrieval
-- [ ] **Task:** Implement a "Decay Function" in `gateway.py`.
+- [x] **Task:** Implement a "Decay Function" in `gateway.py`.
 -   - **Formula:** $FinalScore = SemanticScore \times e^{-\lambda(t_{now} - t_{doc})}$
-- [ ] **Goal:** Prevent ancient documents from overriding highly relevant recent conversations.
+- [x] **Goal:** Prevent ancient documents from overriding highly relevant recent conversations.
 
 ---
 

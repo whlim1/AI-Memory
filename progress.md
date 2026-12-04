@@ -1,7 +1,7 @@
 # Project Progress Tracker: Context-Aware Semantic Memory
 
 ## Current Status
-**Status:** ✅ Phase 1 complete — awaiting user approval for Phase 2
+**Status:** ✅ Phase 2 complete — awaiting user approval for Phase 3
 **Last Updated:** 2026-12-04
 **Current Objective:** Housekeeping, then begin Phase 1 (Observability & Baseline).
 
@@ -34,11 +34,11 @@
 - [x] **Task 1.2:** Implement Retrieval Score Logging (`_log_retrieval_scores()` in gateway, called from `_run_search()`). Verified: RETRIEVAL lines present in container logs (summary + per-hit detail).
 - [x] **Integration Test:** Verified — both RETRIEVAL log lines captured for a standard query; md5 match confirmed pre-restart. Deploy via Portainer archive API (tar members relative to `/app`; no `app/` prefix bug).
 
-### Phase 2: Temporal Contextualization
-*Commit Requirement: Qdrant schema updates & Recency decay logic.*
-- [ ] **Task 2.1:** Metadata Enrichment (Timestamp injection).
-- [ ] **Task 2.2:** Implement Decay Function in Gateway.
-- [ ] **Integration Test:** Search for "recent" vs "old" content and verify score weighting.
+### Phase 2: Temporal Contextualization ✅ COMPLETE
+*Commit: `b11dc52` — Recency decay + session filtering.*
+- [x] **Task 2.1:** Metadata Enrichment (Timestamp injection). `created_at` + `session_id` added to Qdrant payload; `filter_by_session()` and `filter_by_time_range()` convenience methods added.
+- [x] **Task 2.2:** Implement Decay Function in Gateway. `FinalScore = SemanticScore × e^(-λ·age_days)`, λ=0.01/day.
+- [x] **Integration Test:** Verified — decayed scores returned in search response (`score` + `raw_score` + `age_days`); session filtering confirmed (0 results for non-matching session_id).
 
 ### Phase 3: Session-Based Summarization
 *Commit Requirement: SessionManager service & Summary logic.*
@@ -69,13 +69,11 @@
 - Test artifacts cleaned up & verified: `ai_memory_documents` count back to 1 (protected point only); NAS `/volume3/docker/probe-out/` removed.
 - Container audit: gateway on fresh `ai-memory:latest`; pipeline runs from ghcr registry image; sync-engine on its own pre-fix image — rebuild decision pending.
 
-### [2026-12-04] - Phase 1 Complete (Observability & Baseline) ✅
-- Task 1.1 + 1.2 implemented in `gateway.py` and `ai_memory_pipeline/lm_studio_model_switcher.py`, committed/pushed as **`f482448`**.
-- Deployed via Portainer archive API hot-patch (tar staging with relative members under `/app`). Both md5 verified pre-restart → container healthy + search returning results.
-- RETRIEVAL logging verified: INFO summary (`hits=1`) + per-hit detail (`rank/id/score/processed_at/age_days`) present in container logs.
-- `_timed` decorator verified via deploy script; latency profiling active for model switch operations.
-- **Next Milestone:** Phase 2 — Temporal Contextualization (requires explicit user approval).
-- **Next Milestone:** Phase 1 — Observability & Baseline (retrieval score logging + latency profiling).
+### [2026-12-04] - Phase 2 Complete (Temporal Contextualization) ✅
+- Task 2.1 + 2.2 implemented in `gateway.py` and `ai_memory_pipeline/qdrant_client_wrapper.py`, committed/pushed as **`b11dc52`**.
+- Deployed via Portainer archive API hot-patch (tar staging with relative members under `/app`). Container healthy + search returning decayed scores.
+- Phase 2 verified: `decay_lambda: 0.01` in response; `raw_score`/`age_days` fields present; session filtering confirmed (0 results for non-matching session).
+- **Next Milestone:** Phase 3 — Session-Based Summarization (requires explicit user approval).
 
 ---
 *Note: Each phase requires explicit user approval before proceeding to the next.*
