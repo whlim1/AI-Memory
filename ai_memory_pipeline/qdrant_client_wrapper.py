@@ -7,7 +7,7 @@ to handle document indexing, retrieval, and management operations.
 
 from typing import List, Dict, Any, Optional, Union
 from qdrant_client import QdrantClient
-from qdrant_client.models import VectorParams, Filter, FieldCondition, MatchValue, PointStruct
+from qdrant_client.models import VectorParams, Filter, FieldCondition, MatchValue, PointStruct, Range
 import logging
 import os
 
@@ -52,7 +52,7 @@ def _coerce_point_id(value):
 class QdrantManager:
     """
     A class for managing interactions with the Qdrant vector database.
-    
+
     Provides methods for indexing documents, searching vectors,
     and managing collections in Qdrant.
     """
@@ -87,7 +87,7 @@ class QdrantManager:
                 self.client = QdrantClient(host=self.host, port=self.port, api_key=api_key)
             else:
                 self.client = QdrantClient(host=self.host, port=self.port)
-            
+
         logger.info(f"Connected to Qdrant at {self.url}")
 
     def create_collection(self, collection_name: str, vector_size: int = 1536, distance: str = "Cosine") -> bool:
@@ -113,11 +113,11 @@ class QdrantManager:
             logger.error(f"Failed to create collection '{collection_name}': {e}")
             return False
 
-    def index_document(self, 
-                      collection_name: str, 
-                      document_id: str,
-                      content_vector: List[float],
-                      metadata: Dict[str, Any] = None) -> bool:
+    def index_document(self,
+                       collection_name: str,
+                       document_id: str,
+                       content_vector: List[float],
+                       metadata: Dict[str, Any] = None) -> bool:
         """
         Index a single document in Qdrant.
 
@@ -136,23 +136,24 @@ class QdrantManager:
                 vector=content_vector,
                 payload=metadata or {}
             )
-            
+
             self.client.upsert(
                 collection_name=collection_name,
                 points=[point]
             )
-            
+
             logger.info(f"Indexed document '{document_id}' in collection '{collection_name}'")
             return True
         except Exception as e:
             logger.error(f"Failed to index document '{document_id}': {e}")
             return False
 
-    def search_similar(self, 
-                      collection_name: str,
-                      query_vector: List[float],
-                      limit: int = 10,
-                      filter_conditions: Optional[Filter] = None) -> List[Dict[str, Any]]:
+    def search_similar(self,
+                       collection_name: str,
+                       query_vector: List[float],
+                       limit: int = 10,
+                       filter_conditions: Optional[Filter] = None,
+                       session_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """
         Search for similar documents in Qdrant.
 
@@ -161,11 +162,30 @@ class QdrantManager:
             query_vector (List[float]): Vector representation of the query
             limit (int): Maximum number of results to return
             filter_conditions (Optional[Filter]): Optional filters to apply
+            session_id (Optional[str]): If set, filter results to this session
 
         Returns:
             List[Dict[str, Any]]: List of matching documents with scores
         """
         try:
+            # Build combined filter (session filter + any user-provided filter)
+            combined_filter = None
+            if session_id is not None:
+                session_filter = Filter(
+                    must=[
+                        FieldCondition(
+                            key="metadata.session_id",
+                            match=MatchValue(value=session_id),
+                        )
+                    ]
+                )
+                if filter_conditions is not None:
+                    combined_filter = Filter(must=[session_filter, filter_conditions])
+                else:
+                    combined_filter = session_filter
+            elif filter_conditions is not None:
+                combined_filter = filter_conditions
+
             # Use search which is available in qdrant-client 1.0+
             search_kwargs = {
                 "collection_name": collection_name,
@@ -174,11 +194,11 @@ class QdrantManager:
                 "with_payload": True,
                 "with_vectors": False
             }
-            if filter_conditions is not None:
-                search_kwargs["filter"] = filter_conditions
-            
+            if combined_filter is not None:
+                search_kwargs["filter"] = combined_filter
+
             results = self.client.search(**search_kwargs)
-            
+
             # Convert Qdrant results to a more usable format
             return [
                 {
@@ -190,6 +210,89 @@ class QdrantManager:
             ]
         except Exception as e:
             logger.error(f"Search failed: {e}")
+            return []
+
+    def filter_by_session(self, collection_name: str, session_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        """Retrieve points filtered by a specific session_id.
+
+        Args:
+            collection_name: Qdrant collection to search.
+            session_id: Session identifier to match in payload metadata.
+            limit: Maximum results to return.
+
+        Returns:
+            List of matching points with scores and payloads.
+        """
+        try:
+            session_filter = Filter(
+                must=[
+                    FieldCondition(
+                        key="metadata.session_id",
+                        match=MatchValue(value=session_id),
+                    )
+                ]
+            )
+            # Use a dummy vector for filter-only query — Qdrant requires it.
+            results = self.client.scroll(
+                collection_name=collection_name,
+                scroll_filter=session_filter,
+                limit=limit,
+                with_payload=True,
+                with_vectors=False,
+            )
+            return [
+                {
+                    "id": point.id,
+                    "score": 0.0,  # filter-only, no semantic score
+                    "payload": point.payload or {},
+                }
+                for point in results[0]
+            ]
+        except Exception as e:
+            logger.error(f"Filter by session failed: {e}")
+            return []
+
+    def filter_by_time_range(self, collection_name: str, start: str, end: str, limit: int = 100) -> List[Dict[str, Any]]:
+        """Retrieve points filtered by a time range on ``created_at``.
+
+        Args:
+            collection_name: Qdrant collection to search.
+            start: ISO-8601 start timestamp (inclusive).
+            end: ISO-8601 end timestamp (inclusive).
+            limit: Maximum results to return.
+
+        Returns:
+            List of matching points with payloads.
+        """
+        try:
+            time_filter = Filter(
+                must=[
+                    FieldCondition(
+                        key="metadata.created_at",
+                        range=Range(
+                            gte=start,
+                            lte=end,
+                        ),
+                    )
+                ]
+            )
+            results = self.client.scroll(
+                collection_name=collection_name,
+                scroll_filter=time_filter,
+                limit=limit,
+                with_payload=True,
+                with_vectors=False,
+            )
+            return [
+                {
+                    "id": point.id,
+                    "score": 0.0,
+                    "payload": point.payload or {},
+                }
+                for point in results[0]
+            ]
+        except Exception as e:
+            logger.error(f"Filter by time range failed: {e}")
             return []
 
     def upsert_documents(self, collection_name: str, documents: List[Dict[str, Any]]) -> bool:
@@ -210,25 +313,25 @@ class QdrantManager:
             # Initialize LM Studio embedder (env-var driven, see module top)
             host, port = _lm_studio_host_port()
             embedder = LMStudioEmbedder(host=host, port=port)
-            
+
             ids = []
             vectors = []
             payloads = []
-            
+
             for doc in documents:
                 text = doc.get('text', '')
                 metadata = doc.get('metadata', {})
-                
+
                 # Generate embedding for the text using LM Studio
                 vector = embedder.generate_single_embedding(text)
-                
+
                 ids.append(doc['id'])
                 vectors.append(vector)
                 payloads.append({
                     **metadata,
                     'content': text
                 })
-            
+
             # Build a list of PointStruct objects. (A Batch object serializes to a
             # body that Qdrant rejects: "did not match any variant of untagged
             # enum PointInsertOperations" — the server expects {"points": [...]}.)
@@ -242,7 +345,7 @@ class QdrantManager:
                 points=points,
                 wait=True
             )
-            
+
             logger.info(f"Upserted {len(documents)} documents to collection '{collection_name}'")
             return True
         except Exception as e:
@@ -265,7 +368,7 @@ class QdrantManager:
                 collection_name=collection_name,
                 ids=[document_id]
             )
-            
+
             if result and len(result) > 0:
                 return {
                     'id': document_id,
@@ -331,9 +434,9 @@ class QdrantManager:
 if __name__ == "__main__":
     # Initialize Qdrant manager (this would typically be configured via environment variables)
     qdrant = QdrantManager()
-    
+
     print("Qdrant Manager initialized successfully")
-    
+
     # Test health check
     if qdrant.health_check():
         print("Qdrant is healthy and responsive")

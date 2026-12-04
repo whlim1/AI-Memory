@@ -10,6 +10,7 @@
 
 import asyncio
 import logging
+import math
 import os
 import threading
 import time
@@ -84,6 +85,11 @@ LM_STUDIO_URL = os.getenv("LM_STUDIO_URL", "localhost:1234")
 # Collection that /api/v1/process upserts new chunks into. Overridable via env;
 # the request may also name a specific collection (must already exist).
 DEFAULT_INDEX_COLLECTION = os.getenv("GATEWAY_INDEX_COLLECTION", "ai_memory_documents")
+
+# Phase 2: recency-weighted retrieval decay rate (λ per day).
+# A value of 0.01 means a 1-day-old doc loses ~1% of its semantic score,
+# a 30-day-old doc loses ~26%, a 90-day-old doc loses ~60%.
+RECENT_DECAY_LAMBDA: float = float(os.getenv("RECENT_DECAY_LAMBDA", "0.01"))
 
 PEER_SERVICES: Dict[str, str] = {
     "chunking": CHUNKING_URL,
@@ -214,6 +220,9 @@ class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1, description="Query text to embed and search")
     collection: Optional[str] = None
     limit: int = Field(10, ge=1, le=100)
+    session_id: Optional[str] = Field(
+        None, description="Filter results to a specific session (optional)"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -313,6 +322,7 @@ async def process_document(request: ProcessRequest):
                     "doc_id": doc_id,
                     "chunk_index": chunk.get("chunk_index", 0),
                     "processed_at": datetime.now(timezone.utc).isoformat(),
+                    "created_at": datetime.now(timezone.utc).isoformat(),
                 },
             }
         )
@@ -394,7 +404,49 @@ def _log_retrieval_scores(query: str, collection: str, hits: List[Dict[str, Any]
         )
 
 
-async def _run_search(query: str, collection: Optional[str], limit: int):
+def _apply_recency_decay(hits: List[Dict[str, Any]], decay_lambda: float) -> List[Dict[str, Any]]:
+    """Phase 2: apply exponential recency decay to raw semantic scores.
+
+    FinalScore = SemanticScore × e^(-λ × age_days)
+
+    Documents without a parseable ``processed_at`` / ``created_at`` timestamp
+    are returned unchanged (decay is skipped so we don't silently penalise
+    pre-existing data).
+    """
+    now = datetime.now(timezone.utc)
+    decayed: List[Dict[str, Any]] = []
+    for hit in hits:
+        payload = hit.get("payload") or {}
+        ts_raw = (
+            payload.get("created_at")
+            or (payload.get("metadata") or {}).get("created_at")
+            or payload.get("processed_at")
+            or (payload.get("metadata") or {}).get("processed_at")
+        )
+        if not isinstance(ts_raw, str):
+            decayed.append(hit)
+            continue
+        try:
+            doc_dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+        except ValueError:
+            decayed.append(hit)
+            continue
+        age_days = (now - doc_dt).total_seconds() / 86400.0
+        if age_days < 0:
+            age_days = 0.0
+        weight = math.exp(-decay_lambda * age_days)
+        score = float(hit.get("score") or 0.0)
+        decayed.append({
+            "id": hit["id"],
+            "score": score * weight,
+            "payload": hit.get("payload") or {},
+            "_raw_score": score,  # keep original for observability
+            "_age_days": age_days,
+        })
+    return decayed
+
+
+async def _run_search(query: str, collection: Optional[str], limit: int, session_id: Optional[str] = None):
     """Embed the query with LM Studio and search Qdrant for similar memories."""
     target = await _resolve_collection(collection)
 
@@ -411,7 +463,13 @@ async def _run_search(query: str, collection: Optional[str], limit: int):
 
     # Similarity search (Qdrant connectivity already verified above)
     manager = get_qdrant_manager()
-    hits = await asyncio.to_thread(manager.search_similar, target, vector, limit)
+    hits = await asyncio.to_thread(manager.search_similar, target, vector, limit, None, session_id)
+
+    # Phase 2: apply recency decay to raw scores
+    hits = _apply_recency_decay(hits, RECENT_DECAY_LAMBDA)
+
+    # Phase 2: sort by decayed score (descending) — Qdrant returns by raw score
+    hits.sort(key=lambda h: float(h.get("score") or 0.0), reverse=True)
 
     _log_retrieval_scores(query, target, hits)
 
@@ -419,8 +477,15 @@ async def _run_search(query: str, collection: Optional[str], limit: int):
         "query": query,
         "collection": target,
         "total_results": len(hits),
+        "decay_lambda": RECENT_DECAY_LAMBDA,
         "results": [
-            {"id": hit["id"], "score": round(hit["score"], 6), "payload": hit["payload"]}
+            {
+                "id": hit["id"],
+                "score": round(float(hit["score"]), 6),
+                "payload": hit["payload"],
+                "raw_score": round(float(hit.get("_raw_score") or 0.0), 6),
+                "age_days": round(hit.get("_age_days") or 0.0, 2),
+            }
             for hit in hits
         ],
     }
@@ -429,7 +494,7 @@ async def _run_search(query: str, collection: Optional[str], limit: int):
 @app.post("/api/v1/search")
 async def search_post(request: SearchRequest):
     """Embed the query with LM Studio and search Qdrant for similar memories."""
-    return await _run_search(request.query, request.collection, request.limit)
+    return await _run_search(request.query, request.collection, request.limit, request.session_id)
 
 
 @app.get("/api/v1/search")
@@ -437,9 +502,10 @@ async def search_get(
     q: str = Query(..., min_length=1, description="Query text to embed and search"),
     collection: Optional[str] = Query(None),
     limit: int = Query(10, ge=1, le=100),
+    session_id: Optional[str] = Query(None, description="Filter results to a specific session"),
 ):
     """GET variant of /api/v1/search (query text as ?q=...)."""
-    return await _run_search(q, collection, limit)
+    return await _run_search(q, collection, limit, session_id)
 
 
 async def _probe_service(name: str, url: str) -> Dict[str, Any]:
