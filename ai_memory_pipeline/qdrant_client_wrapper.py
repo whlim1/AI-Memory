@@ -195,7 +195,7 @@ class QdrantManager:
                 "with_vectors": False
             }
             if combined_filter is not None:
-                search_kwargs["filter"] = combined_filter
+                search_kwargs["query_filter"] = combined_filter
 
             results = self.client.search(**search_kwargs)
 
