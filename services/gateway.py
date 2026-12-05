@@ -24,7 +24,9 @@ from pydantic import BaseModel, Field
 from urllib.parse import urlparse
 
 # Phase 3: session summarization config
-SUMMARIZATION_MODEL = os.getenv("SUMMARIZATION_MODEL", "qwen/qwen3.6-35b-a3b")  # Explicit model for summarization
+# SUMMARIZATION_MODEL: explicit model id, or "auto"/empty to dynamically use
+# whichever chat model is currently loaded in LM Studio (default: auto)
+SUMMARIZATION_MODEL = os.getenv("SUMMARIZATION_MODEL", "auto")
 SESSION_TTL_SECONDS = int(os.getenv("SESSION_TTL_SECONDS", "86400"))   # 24 hours
 SESSION_SUMMARY_THRESHOLD = int(os.getenv("SESSION_SUMMARY_THRESHOLD", "2000"))  # tokens
 SESSION_SUMMARY_MAX_TOKENS = int(os.getenv("SESSION_SUMMARY_MAX_TOKENS", "1024"))  # max tokens in generated summary

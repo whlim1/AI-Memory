@@ -279,7 +279,6 @@ class SessionManager:
 
         summary = self.chat_client.summarize_session(
             history_messages,
-            self.summarization_system_prompt,
             max_tokens=self.max_summary_tokens,
         )
 

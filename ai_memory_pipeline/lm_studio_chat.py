@@ -18,21 +18,62 @@ class LMStudioChatClient:
     """
     Client for LM Studio's chat completions API.
 
-    Uses the /v1/chat/completions endpoint. The model used is determined
-    by the SUMMARIZATION_MODEL env var (default: uses whatever model is
-    currently loaded in LM Studio).
+    Uses the /v1/chat/completions endpoint. When ``model`` is None (or the
+    sentinel "auto"), the client dynamically resolves the model by querying
+    LM Studio's /api/v0/models endpoint for whichever chat-capable model is
+    currently loaded, so summarization works regardless of which chat model
+    the user has loaded.
     """
 
     # Pre-compiled regex patterns for thinking-block stripping.
     _QWEN3_THINK_PATTERN = re.compile(r'</think>.*?</think>', re.DOTALL)
     _GEMMA_THINK_PATTERN = re.compile(r'<\|channel\|thought\|>.*?<\|end_of_thought\|>', re.DOTALL)
 
+    # LM Studio model types considered chat-capable (embeddings excluded).
+    _CHAT_MODEL_TYPES = ("llm", "vlm")
+
     def __init__(self, host: str = "localhost", port: int = 1234, model: Optional[str] = None):
         self.host = host
         self.port = port
         self.base_url = f"http://{host}:{port}"
-        self.model = model  # None = use whatever is currently loaded
+        # None or "auto" = dynamically use whatever chat model is loaded
+        self.model = None if model in (None, "", "auto") else model
+        self._resolved_model: Optional[str] = None  # cache for auto mode
         self.timeout = int(os.getenv("LM_STUDIO_CHAT_TIMEOUT", "60"))
+
+    def resolve_loaded_chat_model(self) -> Optional[str]:
+        """Query LM Studio for the first currently-loaded chat-capable model.
+
+        Returns the model id, or None if no chat-capable model is loaded or
+        LM Studio is unreachable.
+        """
+        try:
+            response = requests.get(f"{self.base_url}/api/v0/models", timeout=10)
+            if response.status_code != 200:
+                logger.warning("LM Studio /api/v0/models returned %d", response.status_code)
+                return None
+            data = response.json()
+            for entry in data.get("data", []):
+                if entry.get("state") == "loaded" and entry.get("type") in self._CHAT_MODEL_TYPES:
+                    return entry.get("id")
+            logger.warning("No loaded chat-capable model found in LM Studio")
+            return None
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("Failed to query LM Studio models: %s", exc)
+            return None
+
+    def _effective_model(self) -> Optional[str]:
+        """Resolve the model to use for this request.
+
+        Explicit models are used as-is. In auto mode the loaded chat model is
+        resolved once and cached; invalidate _resolved_model on failure so the
+        next call re-resolves (handles the user switching models in LM Studio).
+        """
+        if self.model is not None:
+            return self.model
+        if self._resolved_model is None:
+            self._resolved_model = self.resolve_loaded_chat_model()
+        return self._resolved_model
 
     @staticmethod
     def _strip_thinking(raw_content: str) -> Optional[str]:
@@ -67,8 +108,9 @@ class LMStudioChatClient:
             "max_tokens": max_tokens,
             "stream": False,
         }
-        if self.model is not None:
-            payload["model"] = self.model
+        effective_model = self._effective_model()
+        if effective_model is not None:
+            payload["model"] = effective_model
 
         try:
             response = requests.post(
@@ -82,6 +124,7 @@ class LMStudioChatClient:
                     response.status_code,
                     response.text[:300],
                 )
+                self._resolved_model = None  # invalidate auto cache; re-resolve next call
                 return None
 
             data = response.json()
@@ -104,13 +147,19 @@ class LMStudioChatClient:
             logger.warning("Unexpected LM Studio chat completions response: %s", exc)
             return None
 
-    def summarize_session(self, history: List[Dict[str, str]], system_prompt: str = "") -> Optional[str]:
+    def summarize_session(
+        self,
+        history: List[Dict[str, str]],
+        system_prompt: str = "",
+        max_tokens: int = 1024,
+    ) -> Optional[str]:
         """
         Generate a summary of session history.
 
         Args:
             history: List of {"role": str, "content": str} message dicts
             system_prompt: Optional system prompt (default provided)
+            max_tokens: Maximum tokens for the summary (default 1024)
 
         Returns:
             Summary text or None on failure.
@@ -124,5 +173,5 @@ class LMStudioChatClient:
 
         messages = [{"role": "system", "content": system_prompt}] + history
 
-        result = self.chat(messages, temperature=0.3, max_tokens=1024)
+        result = self.chat(messages, temperature=0.3, max_tokens=max_tokens)
         return result

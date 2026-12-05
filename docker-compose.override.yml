@@ -21,7 +21,7 @@ services:
       - EMBEDDING_URL=http://embedding:8001
       - MODEL_CACHE_URL=http://model-cache:8001
       # Infrastructure
-      - QDRANT_URL=http://192.168.160.2:6333
+      - QDRANT_URL=http://ai-memory-qdrant:6333
       - LM_STUDIO_URL=192.168.0.19:1234
       - LOG_LEVEL=debug
 
@@ -32,7 +32,7 @@ services:
       dockerfile: Dockerfile.service
     command: python -m uvicorn services.deduplication_service:app --host 0.0.0.0 --port 8001
     environment:
-      - QDRANT_URL=http://192.168.160.2:6333
+      - QDRANT_URL=http://ai-memory-qdrant:6333
       - LOG_LEVEL=debug
 
   # Chunking service — document splitting and tokenization
@@ -42,7 +42,7 @@ services:
       dockerfile: Dockerfile.service
     command: python -m uvicorn services.dynamic_chunking_service:app --host 0.0.0.0 --port 8001
     environment:
-      - QDRANT_URL=http://192.168.160.2:6333
+      - QDRANT_URL=http://ai-memory-qdrant:6333
       - LM_STUDIO_URL=192.168.0.19:1234
       - LOG_LEVEL=debug
 
@@ -53,7 +53,7 @@ services:
       dockerfile: Dockerfile.service
     command: python -m uvicorn services.embedding_quality_monitor:app --host 0.0.0.0 --port 8001
     environment:
-      - QDRANT_URL=http://192.168.160.2:6333
+      - QDRANT_URL=http://ai-memory-qdrant:6333
       - LM_STUDIO_URL=192.168.0.19:1234
       - LOG_LEVEL=debug
 
@@ -64,6 +64,6 @@ services:
       dockerfile: Dockerfile.service
     command: python -m uvicorn services.model_caching_strategy:app --host 0.0.0.0 --port 8001
     environment:
-      - QDRANT_URL=http://192.168.160.2:6333
+      - QDRANT_URL=http://ai-memory-qdrant:6333
       - LM_STUDIO_URL=192.168.0.19:1234
       - LOG_LEVEL=debug

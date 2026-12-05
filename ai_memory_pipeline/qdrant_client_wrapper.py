@@ -94,6 +94,35 @@ class QdrantManager:
         self._http = __import__("requests").Session()
         if api_key:
             self._http.headers["Authorization"] = f"Api-key {api_key}"
+        # Cache of collection name -> dense vector size (for zero-vector fill)
+        self._vector_sizes: Dict[str, int] = {}
+
+    def get_vector_size(self, collection_name: str) -> Optional[int]:
+        """Return the dense vector size of a collection (cached, None if unknown)."""
+        if collection_name not in self._vector_sizes:
+            try:
+                resp = self._http.get(f"{self.url}/collections/{collection_name}", timeout=10)
+                if resp.status_code == 200:
+                    vectors = (
+                        resp.json()
+                        .get("result", {})
+                        .get("config", {})
+                        .get("params", {})
+                        .get("vectors", {})
+                    )
+                    size = vectors.get("size") if isinstance(vectors, dict) else None
+                    if size:
+                        self._vector_sizes[collection_name] = int(size)
+                        logger.info(
+                            "Cached vector size %d for collection '%s'",
+                            size, collection_name,
+                        )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to fetch vector size for collection '%s': %s",
+                    collection_name, exc,
+                )
+        return self._vector_sizes.get(collection_name)
 
     def create_collection(self, collection_name: str, vector_size: int = 1536, distance: str = "Cosine") -> bool:
         """
@@ -426,11 +455,25 @@ class QdrantManager:
         try:
             import json as json_lib
 
+            # Qdrant 1.7 rejects both "vector": null (parse error) and empty
+            # vectors (silently declined: "expected dim: N, got 0"). Metadata-only
+            # points must carry a real zero vector of the collection's dimension.
+            zero_size = None
+            if any(p.get("vector") is None for p in points):
+                zero_size = self.get_vector_size(collection_name)
+                if not zero_size:
+                    logger.error(
+                        "Cannot upsert points with null vectors into '%s': "
+                        "collection vector size unknown",
+                        collection_name,
+                    )
+                    return False
+
             body = {
                 "points": [
                     {
                         "id": p["id"],
-                        "vector": p["vector"],
+                        "vector": p["vector"] if p["vector"] is not None else [0.0] * zero_size,
                         "payload": p.get("payload") or {},
                     }
                     for p in points
